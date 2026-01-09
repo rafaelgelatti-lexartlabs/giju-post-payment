@@ -571,7 +571,6 @@ const sendPayment = async (props) => {
             && typeof res.data === 'string'
             && res.data.includes('Transação autorizada através do uso de senha pessoal')
             && res.data.includes('Transação confirmada!')
-            && (h2Text.includes('PIN code inválido') && props.pinCode === '1234' && props.cartao === process.env.GIJU_USER)
         ) {
 
             return {
@@ -585,9 +584,6 @@ const sendPayment = async (props) => {
         const title = $("title").text().trim();
         const h2Text = $(".panel-body h2").text().trim();
         const returnMessage = `${title} | ${h2Text}`;
-
-        console.log(h2Text, props.pinCode, typeof props.pinCode, props.cartao, process.env.GIJU_USER, props.cartao === process.env.GIJU_USER);
-        
 
         if (h2Text === 'PIN code inválido' && props.pinCode === '1234' && String(props.cartao).endsWith('3651')) {
             return {
