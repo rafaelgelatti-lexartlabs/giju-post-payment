@@ -13,6 +13,8 @@ const cors = require("cors");
 app.use(bodyParser.urlencoded({ extended: true }))
 const port = process.env.PORT
 const { CookieJar } = require('tough-cookie');
+const nodeCrypto = require('crypto')
+const { getConfig, setConfig, validatePatch, publicView } = require('./config')
 
 chalk.level = 3;
 
@@ -119,7 +121,10 @@ logger.token("status", (req, res) => {
     return chalk[color](status.toString());
 });
 
-logger.token('req-body', (req) => chalk.grey(`${JSON.stringify(req.body, null, 2)}`));
+// /config carrega credenciais: nunca vai para o log
+logger.token('req-body', (req) => req.path === '/config'
+    ? chalk.grey('[redacted]')
+    : chalk.grey(`${JSON.stringify(req.body, null, 2)}`));
 
 logger.token('from', function (req) {
     if (req.headers['x-forwarded-for']) {
@@ -175,9 +180,10 @@ const postLogin = async (__RequestVerificationToken) => {
         error: true,
         message: 'Error: No __RequestVerificationToken postLogin'
     }
+    const cfg = getConfig()
     const data = qs.stringify({
-        CpfCnpj: process.env.GIJU_USER,
-        Senha: process.env.GIJU_PASSWORD,
+        CpfCnpj: cfg.GIJU_USER,
+        Senha: cfg.GIJU_PASSWORD,
         __RequestVerificationToken
     });
     if (!data) return {
@@ -833,10 +839,11 @@ app.post('/giju-automation', express.json(), async (req, res) => {
         })
     }
 
-    const cpfCnpj = process.env.CPF;
-    const operadora = process.env.OPERADORA;
-    const condicao = Number(process.env.CONDICAO);
-    const EmailCredenciado = process.env.EMAIL;
+    const cfg = getConfig()
+    const cpfCnpj = cfg.CPF;
+    const operadora = cfg.OPERADORA;
+    const condicao = Number(cfg.CONDICAO);
+    const EmailCredenciado = cfg.EMAIL;
 
     const runAllRes = await runAll({
         card_number,
@@ -854,6 +861,39 @@ app.post('/giju-automation', express.json(), async (req, res) => {
     }
 
     return res.send(runAllRes)
+})
+
+// ---- Config dinâmica (credenciais do credenciado) ----
+// Protegida por ADMIN_TOKEN (Authorization: Bearer <token>). Sem ADMIN_TOKEN no env, a rota fica desativada.
+const adminAuth = (req, res, next) => {
+    const token = process.env.ADMIN_TOKEN
+    if (!token) return res.status(503).send({ error: true, message: 'Config API desativada: defina ADMIN_TOKEN' })
+
+    const given = Buffer.from((req.headers.authorization || '').replace(/^Bearer\s+/i, ''))
+    const expected = Buffer.from(token)
+    if (given.length !== expected.length || !nodeCrypto.timingSafeEqual(given, expected)) {
+        return res.status(401).send({ error: true, message: 'Unauthorized' })
+    }
+    next()
+}
+
+// Nova credencial => descarta a sessão antiga do portal (mantém só o cookie inicial do .env)
+const resetSession = () => {
+    cookieJar.removeAllCookiesSync()
+    if (process.env.COOKIE_REQ_2) cookieJar.setCookieSync(`${process.env.COOKIE_REQ_2}`, 'https://www1.tln.com.br')
+}
+
+app.get('/config', adminAuth, (req, res) => {
+    res.send(publicView())
+})
+
+app.put('/config', adminAuth, express.json(), (req, res) => {
+    const { value, error } = validatePatch(req.body)
+    if (error) return res.status(400).send({ error: true, message: error })
+
+    const updated = setConfig(value)
+    resetSession()
+    res.send(publicView(updated))
 })
 
 app.get('/', async (req, res) => {
