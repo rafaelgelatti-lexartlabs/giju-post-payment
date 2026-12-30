@@ -829,7 +829,8 @@ app.post('/giju-automation', express.json(), async (req, res) => {
         cpf,
         pin,
         GIJU_USER,
-        GIJU_PASSWORD
+        GIJU_PASSWORD,
+        EMAIL
     } = req.body;
     // const {
     //     card_number,
@@ -859,6 +860,15 @@ app.post('/giju-automation', express.json(), async (req, res) => {
         })
     }
 
+    // E-mail do credenciado desta loja (opcional, independente da credencial)
+    const ownEmail = EMAIL !== undefined
+    if (ownEmail && !(typeof EMAIL === 'string' && EMAIL.includes('@'))) {
+        return res.status(400).send({
+            error: true,
+            message: "EMAIL inválido"
+        })
+    }
+
     // Lida uma única vez por venda: um PUT /config no meio não altera a venda em andamento
     const cfg = getConfig()
     const giju = ownCredential
@@ -867,7 +877,7 @@ app.post('/giju-automation', express.json(), async (req, res) => {
     const cpfCnpj = cfg.CPF;
     const operadora = cfg.OPERADORA;
     const condicao = Number(cfg.CONDICAO);
-    const EmailCredenciado = cfg.EMAIL;
+    const EmailCredenciado = ownEmail ? EMAIL.trim() : cfg.EMAIL;
 
     const runAllRes = await runAll({
         http: createPortalClient(),
@@ -886,8 +896,9 @@ app.post('/giju-automation', express.json(), async (req, res) => {
         return res.status(runAllRes?.status || 400).send({ ...runAllRes, success: false })
     }
 
-    // Confirma à loja em qual credencial a venda saiu
+    // Confirma à loja em qual credencial e e-mail a venda saiu
     if (ownCredential && runAllRes.message === 'success') runAllRes.sended.GIJU_USER = giju.user
+    if (ownEmail && runAllRes.message === 'success') runAllRes.sended.EMAIL = EmailCredenciado
 
     return res.send(runAllRes)
 })

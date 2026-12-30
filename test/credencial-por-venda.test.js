@@ -26,7 +26,7 @@ const field = (name, value) => `<input name="${name}" value="${value}">`
 // Portal que mantém a sessão por cookie, definido no login de cada usuário.
 // `delay` atrasa o login de cada usuário para forçar o intercalamento das vendas.
 function fakePortal({ delay = {}, onStep1, loginStatus = 200 } = {}) {
-    const seen = { logins: [] }
+    const seen = { logins: [], emails: [] }
     // passos 3-5 só respondem se o cookie for o da própria venda; sessão trocada derruba a venda
     const ownSession = (user) => (cookie) => /sess=([^;]+)/.exec(cookie || '')?.[1] === user
     const p = nock(BASE).persist()
@@ -42,7 +42,7 @@ function fakePortal({ delay = {}, onStep1, loginStatus = 200 } = {}) {
         p.post(`${A}/transacaolink/index`, (b) => b.__AuthorizationToken === `AUTH-${user}`)
             .matchHeader('cookie', ownSession(user))
             .reply(200, `<form action="${A}/transacaolink/geralink">${field('__RequestVerificationToken', `T2-${user}`)}</form>`)
-        p.post(`${A}/transacaolink/geralink`, (b) => b.__AuthorizationToken === `AUTH-${user}`)
+        p.post(`${A}/transacaolink/geralink`, (b) => b.__AuthorizationToken === `AUTH-${user}` && !!seen.emails.push({ user, email: b.EmailCredenciado }))
             .matchHeader('cookie', ownSession(user))
             .reply(200, `<p>Link para Pagamento:</p><p><a href="${BASE}/us/${user}">link</a></p>`)
         p.get(`/us/${user}`)
@@ -117,6 +117,35 @@ test('só um dos dois campos, ou vazio => 400 e nada é enviado ao portal', asyn
         const r = await sale(bad)
         assert.equal(r.status, 400, JSON.stringify(bad))
         assert.equal(r.json.error, true)
+    }
+    assert.equal(seen.logins.length, 0)
+})
+
+test('EMAIL na venda vale só para ela; sem EMAIL, usa o do servidor', async () => {
+    const seen = fakePortal({ delay: { LOJA_A: 200 } })
+    const [a, b] = await Promise.all([
+        sale({ ...cred('LOJA_A'), EMAIL: ' lojaa@teste.com ' }),
+        sale(cred('LOJA_B')),
+    ])
+    assert.equal(a.json.sended.EMAIL, 'lojaa@teste.com')
+    assert.ok(!('EMAIL' in b.json.sended))
+    const byUser = Object.fromEntries(seen.emails.map((e) => [e.user, e.email]))
+    assert.deepEqual(byUser, { LOJA_A: 'lojaa@teste.com', LOJA_B: 'a@a.com' })
+})
+
+test('EMAIL sem credencial própria também vale', async () => {
+    const seen = fakePortal()
+    const r = await sale({ EMAIL: 'so-email@teste.com' })
+    assert.equal(r.json.message, 'success')
+    assert.equal(seen.emails[0].email, 'so-email@teste.com')
+    assert.ok(!('GIJU_USER' in r.json.sended))
+})
+
+test('EMAIL vazio ou inválido => 400 e nada é enviado ao portal', async () => {
+    const seen = fakePortal()
+    for (const bad of ['', '  ', 'sem-arroba', 123, null]) {
+        const r = await sale({ EMAIL: bad })
+        assert.equal(r.status, 400, JSON.stringify(bad))
     }
     assert.equal(seen.logins.length, 0)
 })

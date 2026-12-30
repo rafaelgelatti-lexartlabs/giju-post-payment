@@ -38,7 +38,8 @@ Cada loja envia `GIJU_USER` e `GIJU_PASSWORD` na própria venda. Não use `PUT /
 - Sem os campos, vale a configuração do servidor (`/config` ou `.env`).
 - Cada venda tem sua própria sessão no portal (cookie jar), então vendas simultâneas não se misturam.
 - A venda aprovada com credencial própria devolve `sended.GIJU_USER`. Se ele não vier, a venda saiu na credencial do servidor (ex.: nome do campo escrito errado).
-- Operadora, condição, e-mail e CPF continuam vindo da configuração do servidor.
+- A venda também aceita `EMAIL` (opcional, com ou sem credencial própria): é o e-mail do credenciado usado naquela venda. Aprovada, devolve `sended.EMAIL`.
+- Operadora, condição e CPF continuam vindo da configuração do servidor.
 
 ## Fluxo (função `runAll`)
 
@@ -140,7 +141,7 @@ Em Docker, o arquivo fica em `./data` (a pasta do projeto é montada em `/app`),
 npm test
 ```
 
-33 testes com o portal **simulado** (`nock`): nenhuma chamada real, nenhuma transação. `test/giju-automation.test.js` congela o comportamento do fluxo de pagamento (inclui comportamentos legados marcados como `[LEGADO]`); `test/config.test.js` cobre a API de config e o uso das credenciais no fluxo; `test/credencial-por-venda.test.js`, lojas vendendo ao mesmo tempo. Os testes não substituem um pagamento de teste real contra o portal, já que o HTML simulado foi montado a partir do código.
+36 testes com o portal **simulado** (`nock`): nenhuma chamada real, nenhuma transação. `test/giju-automation.test.js` congela o comportamento do fluxo de pagamento (inclui comportamentos legados marcados como `[LEGADO]`); `test/config.test.js` cobre a API de config e o uso das credenciais no fluxo; `test/credencial-por-venda.test.js`, lojas vendendo ao mesmo tempo. Os testes não substituem um pagamento de teste real contra o portal, já que o HTML simulado foi montado a partir do código.
 
 ## Executar
 
