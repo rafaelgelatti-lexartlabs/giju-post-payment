@@ -49,40 +49,47 @@ function Encript(n, chaveSessao) {
 
 }
 
-const cookieJar = new CookieJar();
-cookieJar.setCookieSync(
-    `${process.env.COOKIE_REQ_2}`,
-    'https://www1.tln.com.br'
-);
+// Cada venda usa o seu próprio cliente HTTP e cookie jar: sessões de lojas diferentes não se misturam.
+const createPortalClient = () => {
+    const cookieJar = new CookieJar();
+    cookieJar.setCookieSync(
+        `${process.env.COOKIE_REQ_2}`,
+        'https://www1.tln.com.br'
+    );
 
-axios.interceptors.request.use((config) => {
-    const cookies = cookieJar.getCookieStringSync('https://www1.tln.com.br');
+    const http = axios.create();
 
-    if (cookies) {
-        config.headers.Cookie = cookies;
-    }
-    config.withCredentials = true;
+    http.interceptors.request.use((config) => {
+        const cookies = cookieJar.getCookieStringSync('https://www1.tln.com.br');
 
-    return config;
-}, error => {
-    return Promise.reject(error);
-});
+        if (cookies) {
+            config.headers.Cookie = cookies;
+        }
+        config.withCredentials = true;
 
-axios.interceptors.response.use((response) => {
-    const setCookieHeaders = response.headers['set-cookie'];
+        return config;
+    }, error => {
+        return Promise.reject(error);
+    });
 
-    if (setCookieHeaders) {
-        setCookieHeaders.forEach((cookieStr) => {
-            cookieJar.setCookieSync(
-                cookieStr,
-                response.config.url,
-                { ignoreError: true }
-            );
-        });
-    }
+    http.interceptors.response.use((response) => {
+        const setCookieHeaders = response.headers['set-cookie'];
 
-    return response;
-});
+        if (setCookieHeaders) {
+            setCookieHeaders.forEach((cookieStr) => {
+                cookieJar.setCookieSync(
+                    cookieStr,
+                    response.config.url,
+                    { ignoreError: true }
+                );
+            });
+        }
+
+        return response;
+    });
+
+    return http
+}
 
 logger.token('date', () => {
     const now = new Date();
@@ -121,10 +128,10 @@ logger.token("status", (req, res) => {
     return chalk[color](status.toString());
 });
 
-// /config carrega credenciais: nunca vai para o log
-logger.token('req-body', (req) => req.path === '/config'
+// Credenciais nunca vão para o log. /config é redigido por inteiro e GIJU_PASSWORD em qualquer body.
+logger.token('req-body', (req) => /^\/config\/?$/i.test(req.path)
     ? chalk.grey('[redacted]')
-    : chalk.grey(`${JSON.stringify(req.body, null, 2)}`));
+    : chalk.grey(`${JSON.stringify(req.body, (key, value) => key === 'GIJU_PASSWORD' ? '[redacted]' : value, 2)}`));
 
 logger.token('from', function (req) {
     if (req.headers['x-forwarded-for']) {
@@ -136,7 +143,7 @@ logger.token('from', function (req) {
 logger.token('content-type', (req) => req.headers['content-type'] && chalk.green(`${req.headers['content-type']}`));
 
 // 1- Get Login | get __RequestVerificationToken from res
-const getLogin = async () => {
+const getLogin = async (http) => {
     console.log('1 - getLogin');
 
     try {
@@ -146,7 +153,7 @@ const getLogin = async () => {
             url: 'https://www1.tln.com.br/apps/ecommerce/autenticacao/Login',
         };
 
-        const res = await axios.request(config);
+        const res = await http.request(config);
         if (res && res.status == 200 && res.data && typeof res.data === 'string') {
             const $ = cheerio.load(res.data)
 
@@ -173,17 +180,16 @@ const getLogin = async () => {
 }
 
 // 2- Login | __AuthorizationToken
-const postLogin = async (__RequestVerificationToken) => {
+const postLogin = async (__RequestVerificationToken, http, giju) => {
     console.log('2 - postLogin');
     if (!__RequestVerificationToken) return {
         value: '',
         error: true,
         message: 'Error: No __RequestVerificationToken postLogin'
     }
-    const cfg = getConfig()
     const data = qs.stringify({
-        CpfCnpj: cfg.GIJU_USER,
-        Senha: cfg.GIJU_PASSWORD,
+        CpfCnpj: giju.user,
+        Senha: giju.password,
         __RequestVerificationToken
     });
     if (!data) return {
@@ -218,7 +224,7 @@ const postLogin = async (__RequestVerificationToken) => {
             data: data
         };
 
-        const res = await axios.request(config);
+        const res = await http.request(config);
         if (res && res.status == 200 && res.data && typeof res.data === 'string') {
             const $ = cheerio.load(res.data);
 
@@ -234,7 +240,7 @@ const postLogin = async (__RequestVerificationToken) => {
             message: 'Error: No response on postLogin'
         }
     } catch (e) {
-        console.log(e, 'catch postLogin')
+        console.log(e.message, 'catch postLogin')
         return {
             status: e.status,
             value: '',
@@ -245,7 +251,7 @@ const postLogin = async (__RequestVerificationToken) => {
 }
 
 // 3- Transaction | __RequestVerificationToken
-const transaction = async (__AuthorizationToken) => {
+const transaction = async (__AuthorizationToken, http) => {
     console.log('3 - transaction');
 
     if (!__AuthorizationToken) return {
@@ -286,7 +292,7 @@ const transaction = async (__AuthorizationToken) => {
             data: data
         };
 
-        const res = await axios.request(config);
+        const res = await http.request(config);
 
         if (res && res.status == 200 && res.data && typeof res.data === 'string') {
             const $ = cheerio.load(res.data);
@@ -361,7 +367,7 @@ const generateLink = async (props) => {
             data: data
         };
 
-        const res = await axios.request(config);
+        const res = await props.http.request(config);
         if (res && res.status == 200 && res.data && typeof res.data === 'string') {
             const $ = cheerio.load(res.data);
             // console.log(res.data);
@@ -392,7 +398,7 @@ const generateLink = async (props) => {
 }
 
 // 5- payment | https://www1.tln.com.br/us/bla3bla4
-const payment = async (link) => {
+const payment = async (link, http) => {
     console.log('5 - payment');
 
     if (!link) return {
@@ -424,7 +430,7 @@ const payment = async (link) => {
             },
         };
 
-        const res = await axios.request(config);
+        const res = await http.request(config);
         if (res && res.status == 200 && res.data && typeof res.data === 'string') {
             const $ = cheerio.load(res.data);
             if (!$('[id="s_chaveSessao"]')?.val() || !$('[id="s_idSessaoPagamento"]')?.val() || !$('[name="token"]')?.val()) {
@@ -458,7 +464,7 @@ const payment = async (link) => {
 }
 
 // 6- tipoDeCartão | https://www1.tln.com.br/apps/ecommerce/transacaolink/obtemtipocartao
-const tipoDeCartao = async ({ operadora, numeroCartao, referer }) => {
+const tipoDeCartao = async ({ operadora, numeroCartao, referer, http }) => {
     console.log('6 - tipoDeCartao');
 
     if (!operadora || !numeroCartao) return {
@@ -494,7 +500,7 @@ const tipoDeCartao = async ({ operadora, numeroCartao, referer }) => {
             data: data
         };
 
-        const res = await axios.request(config);
+        const res = await http.request(config);
         if (res && res.status == 200 && res?.data.length > 0) {
 
             return {
@@ -567,7 +573,7 @@ const sendPayment = async (props) => {
             data: data
         };
 
-        const res = await axios.request(config);
+        const res = await props.http.request(config);
 
         if (
             res
@@ -627,7 +633,7 @@ const runAll = async (props) => {
     let tipoCartao
 
     // 1
-    const res1 = await getLogin()
+    const res1 = await getLogin(props.http)
     if (res1.value && !res1.error) {
         __RequestVerificationToken = res1.value
     } else {
@@ -647,7 +653,7 @@ const runAll = async (props) => {
     }
 
     // 2
-    const res2 = await postLogin(__RequestVerificationToken)
+    const res2 = await postLogin(__RequestVerificationToken, props.http, props.giju)
     if (res2.value && !res2.error) {
         __AuthorizationToken = res2.value
     } else {
@@ -667,7 +673,7 @@ const runAll = async (props) => {
     }
 
     // 3
-    const res3 = await transaction(__AuthorizationToken)
+    const res3 = await transaction(__AuthorizationToken, props.http)
     if (res3.value && !res3.error) {
         __RequestVerificationToken2 = res3.value
     } else {
@@ -714,7 +720,7 @@ const runAll = async (props) => {
     }
 
     // 5
-    const res5 = await payment(link)
+    const res5 = await payment(link, props.http)
     if (res5.value && !res5.error) {
         s_chaveSessao = res5.value.s_chaveSessao
         s_idSessaoPagamento = res5.value.s_idSessaoPagamento
@@ -736,7 +742,7 @@ const runAll = async (props) => {
     }
 
     // 6
-    const res6 = await tipoDeCartao({ operadora: props.operadora, numeroCartao: props.card_number, referer: link })
+    const res6 = await tipoDeCartao({ operadora: props.operadora, numeroCartao: props.card_number, referer: link, http: props.http })
     if (!res6.error) {
         tipoCartao = res6.value
     } else {
@@ -759,6 +765,7 @@ const runAll = async (props) => {
 
     // 7
     const res7 = await sendPayment({
+        http: props.http,
         chaveSessao: s_chaveSessao,
         idSessaoPagamento: s_idSessaoPagamento,
         cpfCnpj: props.cpfCnpj,
@@ -820,7 +827,9 @@ app.post('/giju-automation', express.json(), async (req, res) => {
         card_number,
         ValorTransacao,
         cpf,
-        pin
+        pin,
+        GIJU_USER,
+        GIJU_PASSWORD
     } = req.body;
     // const {
     //     card_number,
@@ -839,13 +848,30 @@ app.post('/giju-automation', express.json(), async (req, res) => {
         })
     }
 
+    // Credencial da loja enviada na própria venda (opcional). Os dois campos ou nenhum:
+    // completar com a config poderia cobrar na conta de outra loja.
+    const ownCredential = GIJU_USER !== undefined || GIJU_PASSWORD !== undefined
+    const filled = (v) => (typeof v === 'string' || typeof v === 'number') && String(v).trim() !== ''
+    if (ownCredential && !(filled(GIJU_USER) && filled(GIJU_PASSWORD))) {
+        return res.status(400).send({
+            error: true,
+            message: "Envie GIJU_USER e GIJU_PASSWORD juntos, ou nenhum dos dois"
+        })
+    }
+
+    // Lida uma única vez por venda: um PUT /config no meio não altera a venda em andamento
     const cfg = getConfig()
+    const giju = ownCredential
+        ? { user: String(GIJU_USER).trim(), password: String(GIJU_PASSWORD).trim() }
+        : { user: cfg.GIJU_USER, password: cfg.GIJU_PASSWORD }
     const cpfCnpj = cfg.CPF;
     const operadora = cfg.OPERADORA;
     const condicao = Number(cfg.CONDICAO);
     const EmailCredenciado = cfg.EMAIL;
 
     const runAllRes = await runAll({
+        http: createPortalClient(),
+        giju,
         card_number,
         cpfCnpj,
         operadora,
@@ -859,6 +885,9 @@ app.post('/giju-automation', express.json(), async (req, res) => {
     if (runAllRes?.error) {
         return res.status(runAllRes?.status || 400).send({ ...runAllRes, success: false })
     }
+
+    // Confirma à loja em qual credencial a venda saiu
+    if (ownCredential && runAllRes.message === 'success') runAllRes.sended.GIJU_USER = giju.user
 
     return res.send(runAllRes)
 })
@@ -877,12 +906,6 @@ const adminAuth = (req, res, next) => {
     next()
 }
 
-// Nova credencial => descarta a sessão antiga do portal (mantém só o cookie inicial do .env)
-const resetSession = () => {
-    cookieJar.removeAllCookiesSync()
-    if (process.env.COOKIE_REQ_2) cookieJar.setCookieSync(`${process.env.COOKIE_REQ_2}`, 'https://www1.tln.com.br')
-}
-
 app.get('/config', adminAuth, (req, res) => {
     res.send(publicView())
 })
@@ -892,7 +915,6 @@ app.put('/config', adminAuth, express.json(), (req, res) => {
     if (error) return res.status(400).send({ error: true, message: error })
 
     const updated = setConfig(value)
-    resetSession()
     res.send(publicView(updated))
 })
 

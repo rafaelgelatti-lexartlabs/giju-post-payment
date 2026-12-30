@@ -205,17 +205,11 @@ test('a alteração vale já na próxima chamada, sem reiniciar o servidor', asy
     assert.equal(seen.step2.Senha, 'trocada-agora')
 })
 
-test('PUT descarta a sessão antiga do portal (cookie jar) e mantém só o cookie inicial', async () => {
+test('cada venda começa com sessão limpa: só o cookie inicial, nada da venda anterior', async () => {
     let seen = mockPortal()
-    await pay()                                   // 1ª chamada: portal define ASP.NET_SessionId
+    await pay()                                   // portal define ASP.NET_SessionId
     nock.cleanAll()
 
-    seen = mockPortal()
-    await pay()                                   // 2ª chamada sem PUT: sessão antiga ainda no jar
-    assert.match(seen.step1Cookies[0], /ASP\.NET_SessionId=sess-do-portal/)
-    nock.cleanAll()
-
-    await put({ GIJU_PASSWORD: 'nova' })          // troca de credencial => reset
     seen = mockPortal()
     await pay()
     assert.doesNotMatch(seen.step1Cookies[0], /ASP\.NET_SessionId/)

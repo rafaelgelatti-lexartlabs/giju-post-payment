@@ -23,10 +23,22 @@ Body JSON:
 | `ValorTransacao` | sim | Valor no formato do portal, ex.: `"1,20"`. |
 | `cpf` | sim | CPF do portador. Os **4 primeiros dígitos** viram a senha do cartão (`card_password`). |
 | `pin` | não | PIN code do cartão. |
+| `GIJU_USER` | não | Usuário do portal para **esta venda**. Só junto com `GIJU_PASSWORD`. |
+| `GIJU_PASSWORD` | não | Senha do portal para esta venda. Nunca vai para o log. |
 
 Sucesso: `{ "message": "success", "error": false, "sended": { cpfCnpj, cartao, ValorTransacao } }`
 
 Erro: `{ error: true, success: false, message, stepOfError, sended: {...} }`, com status `400` (ou o status do erro HTTP do portal). `stepOfError` indica em qual passo falhou.
+
+### Lojas com credenciais diferentes
+
+Cada loja envia `GIJU_USER` e `GIJU_PASSWORD` na própria venda. Não use `PUT /config` para alternar entre lojas: a configuração é global.
+
+- Os dois campos ou nenhum. Só um deles (ou vazio) responde `400` sem chamar o portal, para não cobrar na conta de outra loja.
+- Sem os campos, vale a configuração do servidor (`/config` ou `.env`).
+- Cada venda tem sua própria sessão no portal (cookie jar), então vendas simultâneas não se misturam.
+- A venda aprovada com credencial própria devolve `sended.GIJU_USER`. Se ele não vier, a venda saiu na credencial do servidor (ex.: nome do campo escrito errado).
+- Operadora, condição, e-mail e CPF continuam vindo da configuração do servidor.
 
 ## Fluxo (função `runAll`)
 
@@ -53,7 +65,7 @@ WM10 ──POST /giju-automation──► API ──1 GET login─────�
 WM10 ◄──── success / erro + stepOfError ────┘
 ```
 
-A sessão do portal é mantida por um `CookieJar` (tough-cookie) preenchido por interceptors do axios (request injeta cookies, response guarda `set-cookie`).
+A sessão do portal é mantida por um `CookieJar` (tough-cookie) **criado a cada venda**, começando só com `COOKIE_REQ_2`, e preenchido por interceptors do axios.
 
 ## Origem de cada dado
 
@@ -84,7 +96,7 @@ Os 6 campos do credenciado (`GIJU_USER`, `GIJU_PASSWORD`, `CPF`, `OPERADORA`, `C
 - **Precedência:** arquivo `data/config.json` (ou o caminho em `CONFIG_FILE`) > variáveis do `.env`. Campos ausentes no arquivo continuam vindo do `.env`; sem arquivo, tudo vem do `.env` (comportamento anterior).
 - **Autenticação:** `Authorization: Bearer <ADMIN_TOKEN>`. Sem `ADMIN_TOKEN` no ambiente, `/config` responde `503` (desativada). Token ausente/errado: `401`.
 - **`GIJU_USER` e `GIJU_PASSWORD` são independentes.** Hoje têm o mesmo valor (regra do portal: o CNPJ da Giju), mas nada no código os relaciona. Para separá-los basta enviar um valor para cada.
-- **Efeito imediato:** vale já na próxima chamada de `/giju-automation`. O `PUT` também descarta a sessão antiga do portal (cookie jar), mantendo só o cookie inicial `COOKIE_REQ_2`.
+- **Efeito imediato:** vale já na próxima chamada de `/giju-automation`. Vendas já em andamento terminam com os valores que leram no início.
 - **Segurança:** o arquivo é gravado com modo `600`, e `/data` está no `.gitignore`. A senha nunca é devolvida pela API nem aparece nos logs (o body de `/config` é redigido). A senha fica em texto no arquivo; a proteção é permissão de arquivo + `ADMIN_TOKEN`. Cifrá-la não adicionaria segurança real enquanto a chave ficasse no mesmo servidor.
 
 ### `GET /config`
@@ -128,7 +140,7 @@ Em Docker, o arquivo fica em `./data` (a pasta do projeto é montada em `/app`),
 npm test
 ```
 
-29 testes com o portal **simulado** (`nock`): nenhuma chamada real, nenhuma transação. `test/giju-automation.test.js` congela o comportamento do fluxo de pagamento (inclui comportamentos legados marcados como `[LEGADO]`); `test/config.test.js` cobre a API de config e o uso das credenciais no fluxo. Os testes não substituem um pagamento de teste real contra o portal, já que o HTML simulado foi montado a partir do código.
+33 testes com o portal **simulado** (`nock`): nenhuma chamada real, nenhuma transação. `test/giju-automation.test.js` congela o comportamento do fluxo de pagamento (inclui comportamentos legados marcados como `[LEGADO]`); `test/config.test.js` cobre a API de config e o uso das credenciais no fluxo; `test/credencial-por-venda.test.js`, lojas vendendo ao mesmo tempo. Os testes não substituem um pagamento de teste real contra o portal, já que o HTML simulado foi montado a partir do código.
 
 ## Executar
 
@@ -146,7 +158,7 @@ CORS liberado apenas para `https://app.wm10.com.br`.
 1. **Sem autenticação** em `/giju-automation`. O CORS só restringe navegadores; qualquer cliente HTTP que alcance o servidor consegue disparar pagamentos.
 2. **Logs com dados sensíveis**: o morgan registra `req.body` (número do cartão, CPF, PIN) em cada requisição.
 3. **Atalho de teste no código de produção** (`sendPayment`): se o portal responder "PIN code inválido", o `pin` for `1234` e o cartão terminar em `3651`, a API devolve **sucesso**. Deveria ser removido ou ficar atrás de flag de ambiente.
-4. **Estado global compartilhado**: um único `CookieJar` serve todas as requisições. Duas chamadas simultâneas misturam a mesma sessão no portal, e uma troca de credenciais em runtime não invalida a sessão antiga.
+4. ~~Um único `CookieJar` para todas as vendas~~ — resolvido: um por venda.
 5. **`.env_example` versionado parece conter valores reais** (usuário, senha e cookies). Deve virar placeholders e as credenciais antigas devem ser consideradas expostas.
 6. ~~Credenciais fixas no `.env`~~ — resolvido pela config dinâmica (`/config`).
 7. **Falha de login responde HTTP 200**: nos passos 1 e 2, token ausente (ex.: senha do portal errada) retorna `error:false`, então a API responde 200 sem `message: "success"`, só com `stepOfError`. Mantido de propósito (a WM10 pode depender); coberto por testes `[LEGADO]`.
